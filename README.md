@@ -1,0 +1,102 @@
+# Server bot
+
+One bot for leveling, timers, moderation, auto-mod, welcome messages, role menus, logging and social feeds. Everything is set up with slash commands inside Discord. Data lives in one SQLite file (`bot.db`) next to the bot.
+
+## Setup (about 15 minutes)
+
+1. Install Node.js 22.13 or newer (the LTS from nodejs.org is fine).
+2. Go to https://discord.com/developers/applications, click New Application, then open the Bot tab.
+   - Click Reset Token and copy the token. Treat it like a password.
+   - Under Privileged Gateway Intents, turn on Server Members Intent and Message Content Intent.
+3. In this folder, copy `.env.example` to `.env` and paste the token after `DISCORD_TOKEN=`.
+4. Install and check the one dependency:
+   ```
+   npm ci
+   npm audit
+   npm audit signatures
+   ```
+   `.npmrc` blocks install scripts and pins exact versions, and `package-lock.json` locks every sub-package, so `npm ci` installs exactly what was reviewed.
+5. Invite the bot. In the developer portal open OAuth2 > URL Generator, tick `bot` and `applications.commands`, then tick these permissions: Manage Roles, Kick Members, Ban Members, Moderate Members, Manage Messages, Read Message History, Send Messages, Embed Links, Add Reactions, View Channels. Open the URL and pick your server.
+6. Start it with `npm start`. Slash commands show up in your server right away.
+7. In Server Settings > Roles, drag the bot's role above any role it should hand out (level rewards, join roles, reaction roles) and above members it should moderate.
+
+To keep it running when you close the terminal, run it as a Windows service with something like NSSM, or on a small always-on box such as a Raspberry Pi. Back up `bot.db` now and then; it holds all XP and settings.
+
+## First things to set
+
+```
+/logs channel:#mod-log
+/welcome join channel:#welcome message:Welcome {user}, you're member #{count}!
+/joinrole add role:@Member
+/automod set block_invites:true max_mentions:6
+/levels reward-add level:5 role:@Regular
+/levels announce channel:#level-ups
+```
+
+## Commands
+
+Admin commands are hidden from regular members by default. You can change who sees each one in Server Settings > Integrations.
+
+### Leveling
+| Command | What it does |
+|---|---|
+| `/rank [user]` | Level, XP and progress bar |
+| `/leaderboard [page]` | Top 10 per page |
+| `/xp add/remove/set/reset` | Change someone's XP. Use `set` to carry over levels from another bot |
+| `/levels reward-add/reward-remove/rewards` | Roles given at a level. Members keep every reward up to their level |
+| `/levels multiplier value [channel or role]` | 2 = double XP, 0 = no XP there, 1 = remove. With no channel or role it applies server-wide. A category multiplier covers its channels, and threads use their parent channel's |
+| `/levels multipliers` | List them |
+| `/levels announce [channel] [message] [off]` | Where level-ups get posted. Placeholders: `{user} {username} {level} {server}` |
+
+Members earn 15 to 25 XP for a message, at most once a minute. Level n to n+1 takes 5n² + 50n + 100 XP.
+
+### Timers
+| Command | What it does |
+|---|---|
+| `/timer start duration [title] [ping]` | Countdown, e.g. `10m`, `1h30m`, `2d` |
+| `/timer alarm when [title] [description] [ping]` | Goes off at `2026-12-24 18:00` or the next `18:00`, in your time zone. Use the description for reminders |
+| `/timer timezone zone` | e.g. `America/Denver`. Alarms use UTC until you set this |
+| `/timer preset-save / preset / presets / preset-delete` | Save timers you run often |
+| `/timer list`, `/timer cancel id` | See and cancel running timers. Mods can cancel anyone's |
+
+Timers survive restarts. If the bot was off when one was due, it fires as soon as the bot is back and says it was late. Pinging a role needs the Mention @everyone permission.
+
+### Moderation
+`/ban`, `/unban`, `/kick`, `/timeout`, `/warn`, `/warnings`, `/clearwarnings`, `/purge count [from]`
+
+Mods can't act on the owner, on themselves, or on anyone whose top role is at or above theirs. The member gets a DM with the reason (if their DMs are open), and every action goes to the log channel.
+
+### Auto-mod
+`/automod show` and `/automod set` with any of: `blocked_words` (comma separated, `none` to clear), `block_invites`, `block_links`, `max_mentions`, `max_caps_percent`, `timeout_minutes`. Anyone with Manage Messages is exempt. A caught message is deleted, the sender gets a note that disappears after 5 seconds, and it's logged.
+
+### Welcome, join roles, reaction roles
+| Command | What it does |
+|---|---|
+| `/welcome join [channel] [message]` | Welcome message. No channel turns it off. Placeholders: `{user} {username} {server} {count}` |
+| `/welcome leave [channel] [message]` | Goodbye message |
+| `/joinrole add/remove/list` | Roles every new member gets. With membership screening on, they get them after accepting the rules |
+| `/reactionrole add message emoji role` | Paste a message link. The bot adds the reaction itself; members click it to get the role and un-click to lose it |
+| `/reactionrole remove/list` | |
+
+### Logging
+`/logs [channel]` logs deleted and edited messages, joins, leaves, bans and all mod actions. Leave the channel empty to turn it off.
+
+### Social feeds
+`/feed add source channel [message]` follows a YouTube channel (its ID, which starts with `UC`, or its `/channel/UC...` link), a subreddit (`r/3Dprinting`), or any https RSS/Atom link (blogs, Bluesky profiles at `https://bsky.app/profile/NAME/rss`, Mastodon at `https://INSTANCE/@NAME.rss`). It checks every 10 minutes. Put a role mention in the message to ping that role. `/feed list` and `/feed remove id` manage them.
+
+To find a YouTube channel ID, open the channel page, click "more" in the description, then Share channel > Copy channel ID.
+
+## Not included
+
+These exist in the bots this replaces but were left out to keep it small. Each is a reasonable add-on later.
+
+- Image rank cards. `/rank` uses an embed with a text progress bar. Image cards need a native canvas package.
+- Web dashboard. Everything is set with slash commands.
+- Twitch live alerts. Twitch needs a developer app and API keys.
+- Importing a leaderboard automatically from another bot. Use `/xp set` per member.
+- Daily "top chatter" role, scheduled level resets, ignoring other bots' command prefixes, and the option to keep only the highest level reward.
+- Auto-mod on edited messages, and catching spaced-out or leetspeak versions of blocked words.
+
+## Tests
+
+`npm test` runs checks on the level math, duration and time zone parsing (including daylight saving), auto-mod rules, feed parsing, and that every slash command is valid and wired up.
