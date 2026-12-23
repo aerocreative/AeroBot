@@ -25,18 +25,20 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
       - name: Comes back after a crash, and only one copy runs
         run: |
-          function Bots { @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*src\index.js*' | Where-Object CommandLine -notlike '*cmd.exe*') }
-          $first = Bots
+          function Bots { Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*src\index.js*' }
+          $first = @(Bots)
           if ($first.Count -ne 1) { throw "expected 1 bot, found $($first.Count)" }
-          Start-Sleep 70
-          if ((Bots).ProcessId -ne $first[0].ProcessId) { throw 'the minute check disturbed a running bot' }
+          Start-ScheduledTask AeroBot # what the every-minute trigger does
+          Start-Sleep 5
+          $same = @(Bots)
+          if ($same.Count -ne 1 -or $same[0].ProcessId -ne $first[0].ProcessId) { throw 'a second start disturbed the running bot' }
           Stop-Process -Id $first[0].ProcessId -Force
-          Start-Sleep 75
-          $second = Bots
+          for ($i = 0; $i -lt 40; $i++) { Start-Sleep 2; $second = @(Bots); if ($second.Count) { break } }
           if ($second.Count -ne 1) { throw "after a crash expected 1 bot, found $($second.Count)" }
+          "back after $(2 * ($i + 1)) seconds"
           powershell -ExecutionPolicy Bypass -File install-windows.ps1
           if ($LASTEXITCODE) { exit 1 }
-          $third = Bots
+          $third = @(Bots)
           if ($third.Count -ne 1 -or $third[0].ProcessId -eq $second[0].ProcessId) { throw 'running the installer again did not replace the bot' }
           "account: $((Invoke-CimMethod $third[0] -MethodName GetOwner).User), memory: $([int]($third[0].WorkingSetSize / 1MB)) MB"
           if (-not (Test-Path data\bot.db)) { throw 'no database' }
