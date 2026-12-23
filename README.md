@@ -1,6 +1,6 @@
 # Server bot
 
-One bot for leveling, timers, moderation, auto-mod, welcome messages, role menus, logging and social feeds. Everything is set up with slash commands inside Discord. Data lives in one SQLite file (`bot.db`) next to the bot.
+One bot for leveling, timers, moderation, auto-mod, welcome messages, role menus, logging and social feeds. Everything is set up with slash commands inside Discord. Data lives in one SQLite file, `data/bot.db`.
 
 ## Setup (about 15 minutes)
 
@@ -20,7 +20,27 @@ One bot for leveling, timers, moderation, auto-mod, welcome messages, role menus
 6. Start it with `npm start`. Slash commands show up in your server right away.
 7. In Server Settings > Roles, drag the bot's role above any role it should hand out (level rewards, join roles, reaction roles) and above members it should moderate.
 
-To keep it running when you close the terminal, run it as a Windows service with something like NSSM, or on a small always-on box such as a Raspberry Pi. Back up `bot.db` now and then; it holds all XP and settings.
+Back up the `data` folder now and then; it holds all XP and settings. Stop the bot before you copy it.
+
+## Run it all day on a Windows PC (about 5 minutes)
+
+Do steps 1 to 3 and 5 above on that PC first. Install Node.js with the Windows installer from nodejs.org and keep the default folder.
+
+1. If the bot is open in a terminal, close it. Two copies would answer every command twice.
+2. Right-click Start, open Terminal (Admin) or PowerShell (Admin), and go to the bot's folder: `cd C:\AeroBot`
+3. Run `powershell -ExecutionPolicy Bypass -File install-windows.ps1`
+
+The last lines it prints should include "Logged in as". From then on the bot starts when Windows does, before anyone signs in. If it stops for any reason, Windows starts it again within a minute. The script also turns off sleep and hibernation while the PC is plugged in. The bot runs under Windows' limited Local Service account, which can only write to the `data` folder.
+
+On a Dell OptiPlex, look for AC Recovery in the BIOS (press F2 at the Dell logo) and set it to Power On. The PC then turns itself back on after a power cut.
+
+| To | Do this in an admin PowerShell |
+|---|---|
+| See messages and errors | Open `data\bot.log` |
+| Update | Replace the bot's files, keep `.env` and `data`, then run step 3 again |
+| Stop until you start it again | `Disable-ScheduledTask AeroBot; Stop-ScheduledTask AeroBot` |
+| Start again | `Enable-ScheduledTask AeroBot; Start-ScheduledTask AeroBot` |
+| Remove | `Stop-ScheduledTask AeroBot; Unregister-ScheduledTask AeroBot` |
 
 ## First things to set
 

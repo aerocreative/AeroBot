@@ -1,10 +1,13 @@
 // Shared storage and helpers used by every feature module.
 import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
 import { EmbedBuilder, MessageFlags } from 'discord.js';
 
-export const db = new DatabaseSync(process.env.DB_PATH ?? 'bot.db');
+if (!process.env.DB_PATH) mkdirSync('data', { recursive: true });
+export const db = new DatabaseSync(process.env.DB_PATH ?? 'data/bot.db');
 db.exec(`
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL; -- far fewer disk flushes; a power cut can lose the last few writes but not damage the file
 CREATE TABLE IF NOT EXISTS settings (guild TEXT, key TEXT, value TEXT, PRIMARY KEY (guild, key));
 CREATE TABLE IF NOT EXISTS xp (guild TEXT, user TEXT, xp INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (guild, user));
 CREATE TABLE IF NOT EXISTS level_roles (guild TEXT, level INTEGER, role TEXT, PRIMARY KEY (guild, role));

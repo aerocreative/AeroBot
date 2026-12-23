@@ -1,0 +1,44 @@
+name: Test
+on: push
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - name: Install with a stand-in for the bot
+        run: |
+          # Discord isn't reachable without a real token, so this stands in: real database, same task, no login.
+          Set-Content src\index.js "import { db } from './core.js'; db.exec('CREATE TABLE IF NOT EXISTS t (a)'); console.log('up as ' + process.env.USERNAME + ' ' + process.pid); setInterval(() => {}, 1000);"
+          Set-Content .env 'DISCORD_TOKEN=not-a-real-token'
+          powershell -ExecutionPolicy Bypass -File install-windows.ps1
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Comes back after a crash, and only one copy runs
+        run: |
+          function Bots { @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*src\index.js*' | Where-Object CommandLine -notlike '*cmd.exe*') }
+          $first = Bots
+          if ($first.Count -ne 1) { throw "expected 1 bot, found $($first.Count)" }
+          Start-Sleep 70
+          if ((Bots).ProcessId -ne $first[0].ProcessId) { throw 'the minute check disturbed a running bot' }
+          Stop-Process -Id $first[0].ProcessId -Force
+          Start-Sleep 75
+          $second = Bots
+          if ($second.Count -ne 1) { throw "after a crash expected 1 bot, found $($second.Count)" }
+          powershell -ExecutionPolicy Bypass -File install-windows.ps1
+          if ($LASTEXITCODE) { exit 1 }
+          $third = Bots
+          if ($third.Count -ne 1 -or $third[0].ProcessId -eq $second[0].ProcessId) { throw 'running the installer again did not replace the bot' }
+          "account: $((Invoke-CimMethod $third[0] -MethodName GetOwner).User), memory: $([int]($third[0].WorkingSetSize / 1MB)) MB"
+          if (-not (Test-Path data\bot.db)) { throw 'no database' }
+          Get-Content data\bot.log
+          icacls .env
