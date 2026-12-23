@@ -28,7 +28,7 @@ Check 'npm ci'
 New-Item data -ItemType Directory -Force | Out-Null
 if ((Test-Path bot.db) -and -not (Test-Path data\bot.db)) { Move-Item bot.db* data } # older versions kept it here
 
-# The bot's account can read the folder and write only to data. The token is hidden from other users of the PC.
+# The bot's account needs to read the folder and write to data. The token is hidden from other users of the PC.
 icacls . /grant "${service}:(OI)(CI)RX" /Q | Out-Null
 Check 'Setting folder permissions'
 icacls data /grant "${service}:(OI)(CI)M" /Q | Out-Null

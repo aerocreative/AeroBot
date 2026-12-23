@@ -1,26 +1,26 @@
-# Server bot
+# AeroBot
 
-One bot for leveling, timers, moderation, auto-mod, welcome messages, role menus, logging and social feeds. Everything is set up with slash commands inside Discord. Data lives in one SQLite file, `data/bot.db`.
+AeroBot handles leveling, timers, moderation, welcome messages, reaction roles, logging and social feeds for a Discord server. You set it up with slash commands inside Discord. It keeps everything in one SQLite file, `data/bot.db`.
 
 ## Setup (about 15 minutes)
 
-1. Install Node.js 22.13 or newer (the LTS from nodejs.org is fine).
+1. Install Node.js 22.13 or newer (the LTS version from nodejs.org works).
 2. Go to https://discord.com/developers/applications, click New Application, then open the Bot tab.
    - Click Reset Token and copy the token. Treat it like a password.
    - Under Privileged Gateway Intents, turn on Server Members Intent and Message Content Intent.
 3. In this folder, copy `.env.example` to `.env` and paste the token after `DISCORD_TOKEN=`.
-4. Install and check the one dependency:
+4. Install discord.js, the only package the bot needs, and check it:
    ```
    npm ci
    npm audit
    npm audit signatures
    ```
-   `.npmrc` blocks install scripts and pins exact versions, and `package-lock.json` locks every sub-package, so `npm ci` installs exactly what was reviewed.
+   `npm ci` installs the exact versions listed in `package-lock.json`, and `.npmrc` stops packages from running their own install scripts.
 5. Invite the bot. In the developer portal open OAuth2 > URL Generator, tick `bot` and `applications.commands`, then tick these permissions: Manage Roles, Kick Members, Ban Members, Moderate Members, Manage Messages, Read Message History, Send Messages, Embed Links, Add Reactions, View Channels. Open the URL and pick your server.
-6. Start it with `npm start`. Slash commands show up in your server right away.
+6. Start it with `npm start`. The slash commands show up in your server right away.
 7. In Server Settings > Roles, drag the bot's role above any role it should hand out (level rewards, join roles, reaction roles) and above members it should moderate.
 
-Back up the `data` folder now and then; it holds all XP and settings. Stop the bot before you copy it.
+All XP and settings are in the `data` folder, so back it up now and then. Stop the bot before you copy it.
 
 ## Run it all day on a Windows PC (about 5 minutes)
 
@@ -30,11 +30,11 @@ Do steps 1 to 3 and 5 above on that PC first. Install Node.js with the Windows i
 2. Right-click Start, open Terminal (Admin) or PowerShell (Admin), and go to the bot's folder: `cd C:\AeroBot`
 3. Run `powershell -ExecutionPolicy Bypass -File install-windows.ps1`
 
-The last lines it prints should include "Logged in as". From then on the bot starts when Windows does, before anyone signs in. If it stops for any reason, Windows starts it again within a minute. The script also turns off sleep and hibernation while the PC is plugged in. The bot runs under Windows' limited Local Service account, which can only write to the `data` folder.
+The last lines it prints should include "Logged in as". From then on the bot starts when Windows does, before anyone signs in. If it stops for any reason, Windows starts it again within a minute. The script also turns off sleep and hibernation while the PC is plugged in. The bot runs under Local Service, a Windows account with few permissions, instead of your own.
 
 On a Dell OptiPlex, look for AC Recovery in the BIOS (press F2 at the Dell logo) and set it to Power On. The PC then turns itself back on after a power cut.
 
-| To | Do this in an admin PowerShell |
+| To | Do this (commands go in an admin PowerShell) |
 |---|---|
 | See messages and errors | Open `data\bot.log` |
 | Update | Replace the bot's files, keep `.env` and `data`, then run step 3 again |
@@ -60,12 +60,12 @@ Admin commands are hidden from regular members by default. You can change who se
 ### Leveling
 | Command | What it does |
 |---|---|
-| `/rank [user]` | Level, XP and progress bar |
-| `/leaderboard [page]` | Top 10 per page |
+| `/rank [user]` | Shows level, XP and a progress bar |
+| `/leaderboard [page]` | Shows the top members, 10 per page |
 | `/xp add/remove/set/reset` | Change someone's XP. Use `set` to carry over levels from another bot |
 | `/levels reward-add/reward-remove/rewards` | Roles given at a level. Members keep every reward up to their level |
 | `/levels multiplier value [channel or role]` | 2 = double XP, 0 = no XP there, 1 = remove. With no channel or role it applies server-wide. A category multiplier covers its channels, and threads use their parent channel's |
-| `/levels multipliers` | List them |
+| `/levels multipliers` | Lists the multipliers you've set |
 | `/levels announce [channel] [message] [off]` | Where level-ups get posted. Placeholders: `{user} {username} {level} {server}` |
 
 Members earn 15 to 25 XP for a message, at most once a minute. Level n to n+1 takes 5n² + 50n + 100 XP.
@@ -84,10 +84,10 @@ Timers survive restarts. If the bot was off when one was due, it fires as soon a
 ### Moderation
 `/ban`, `/unban`, `/kick`, `/timeout`, `/warn`, `/warnings`, `/clearwarnings`, `/purge count [from]`
 
-Mods can't act on the owner, on themselves, or on anyone whose top role is at or above theirs. The member gets a DM with the reason (if their DMs are open), and every action goes to the log channel.
+Mods can't act on the owner, on themselves, or on anyone whose top role is at or above theirs. Members who are banned, kicked or warned get a DM with the reason, if their DMs are open. Every action goes to the log channel.
 
 ### Auto-mod
-`/automod show` and `/automod set` with any of: `blocked_words` (comma separated, `none` to clear), `block_invites`, `block_links`, `max_mentions`, `max_caps_percent`, `timeout_minutes`. Anyone with Manage Messages is exempt. A caught message is deleted, the sender gets a note that disappears after 5 seconds, and it's logged.
+`/automod show` and `/automod set` with any of: `blocked_words` (comma separated, `none` to clear), `block_invites`, `block_links`, `max_mentions`, `max_caps_percent`, `timeout_minutes`. Anyone with Manage Messages is exempt. The bot deletes a message that breaks a rule, logs it, and posts a note to the sender that disappears after 5 seconds.
 
 ### Welcome, join roles, reaction roles
 | Command | What it does |
@@ -95,8 +95,8 @@ Mods can't act on the owner, on themselves, or on anyone whose top role is at or
 | `/welcome join [channel] [message]` | Welcome message. No channel turns it off. Placeholders: `{user} {username} {server} {count}` |
 | `/welcome leave [channel] [message]` | Goodbye message |
 | `/joinrole add/remove/list` | Roles every new member gets. With membership screening on, they get them after accepting the rules |
-| `/reactionrole add message emoji role` | Paste a message link. The bot adds the reaction itself; members click it to get the role and un-click to lose it |
-| `/reactionrole remove/list` | |
+| `/reactionrole add message emoji role` | Paste a message link. The bot adds the reaction. Members click it to get the role and click again to lose it |
+| `/reactionrole remove/list` | Unlinks an emoji, or lists the links |
 
 ### Logging
 `/logs [channel]` logs deleted and edited messages, joins, leaves, bans and all mod actions. Leave the channel empty to turn it off.
@@ -108,7 +108,7 @@ To find a YouTube channel ID, open the channel page, click "more" in the descrip
 
 ## Not included
 
-These exist in the bots this replaces but were left out to keep it small. Each is a reasonable add-on later.
+The bots AeroBot replaces can do these things. AeroBot can't, to keep it small.
 
 - Image rank cards. `/rank` uses an embed with a text progress bar. Image cards need a native canvas package.
 - Web dashboard. Everything is set with slash commands.
@@ -119,4 +119,4 @@ These exist in the bots this replaces but were left out to keep it small. Each i
 
 ## Tests
 
-`npm test` runs checks on the level math, duration and time zone parsing (including daylight saving), auto-mod rules, feed parsing, and that every slash command is valid and wired up.
+`npm test` checks the level math, durations, time zones (including daylight saving), auto-mod rules and feed reading. It also checks that every slash command is valid and has code behind it. GitHub runs these tests on every push, along with a test of the Windows setup script.
