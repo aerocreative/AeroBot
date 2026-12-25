@@ -1,8 +1,9 @@
 // Countdown timers, alarms/reminders at a set time, presets, per-user time zones.
 import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits as P } from 'discord.js';
-import { db, hidden } from './core.js';
+import { db, hidden, removed } from './core.js';
 
 const MAX_ACTIVE = 25;
+const MAX_AHEAD = 5 * 365 * 86400_000;
 const UNITS = { w: 604800, d: 86400, h: 3600, m: 60, s: 1 };
 
 // "1h30m", "90s", "2d 4h" -> seconds, or null if anything doesn't parse.
@@ -37,15 +38,16 @@ export function parseWhen(text, tz, now = Date.now()) {
   } else return null;
   if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
   const wall = Date.UTC(y, mo - 1, d, h, mi);
-  let utc = wall - offsetAt(wall, tz);
-  utc = wall - offsetAt(utc, tz); // second pass lands on the right side of a DST change
-  if (!text.includes('-') && utc <= now) utc += 86400_000; // time-only that already passed today -> tomorrow
-  return utc;
+  if (new Date(wall).getUTCDate() !== d) return null; // February 30
+  const toUtc = w => w - offsetAt(w - offsetAt(w, tz), tz); // second pass lands on the right side of a DST change
+  const utc = toUtc(wall);
+  return !text.includes('-') && utc <= now ? toUtc(wall + 86400_000) : utc; // time-only that already passed today -> tomorrow
 }
 
 const zoneOf = user => db.prepare('SELECT tz FROM timezones WHERE user = ?').get(user)?.tz ?? 'UTC';
 
 function schedule(i, due, title, description, ping) {
+  if (!(due - Date.now() <= MAX_AHEAD)) return i.reply(hidden('That\'s too far away. The limit is 5 years.'));
   if (ping && ping.startsWith('<@&') && !i.memberPermissions.has(P.MentionEveryone))
     return i.reply(hidden('You need the Mention @everyone permission to ping a role.'));
   const active = db.prepare('SELECT COUNT(*) AS n FROM events WHERE guild = ? AND user = ?').get(i.guildId, i.user.id).n;
@@ -99,7 +101,7 @@ export const handlers = {
         if (!due) return i.reply(hidden('Use `YYYY-MM-DD HH:MM` or `HH:MM`, 24 hour.'));
         if (due <= Date.now()) return i.reply(hidden('That time has already passed.'));
         if (tz === 'UTC' && !db.prepare('SELECT 1 FROM timezones WHERE user = ?').get(i.user.id))
-          await i.user.send('Heads up: your alarm used UTC. Set your own zone with /timer timezone.').catch(() => {});
+          i.user.send('Your alarm used UTC. Set your own zone with /timer timezone.').catch(() => {});
         return schedule(i, due, o.getString('title') ?? 'Alarm', o.getString('description'), mention(i));
       }
       case 'list': {
@@ -136,16 +138,17 @@ export const handlers = {
         return i.reply(hidden(rows.map(r => `**${r.name}**: ${r.seconds}s`).join('\n') || 'No presets yet.'));
       }
       case 'preset-delete':
-        db.prepare('DELETE FROM presets WHERE guild = ? AND user = ? AND name = ?').run(i.guildId, i.user.id, o.getString('name'));
-        return i.reply(hidden('Deleted.'));
+        return i.reply(removed(db.prepare('DELETE FROM presets WHERE guild = ? AND user = ? AND name = ?').run(i.guildId, i.user.id, o.getString('name'))));
     }
   },
 };
 
 export function setup(client) {
   setInterval(async () => {
+    if (!client.isReady()) return; // offline: leave them due until the bot is back
     for (const e of db.prepare('SELECT * FROM events WHERE due <= ?').all(Date.now())) {
-      db.prepare('DELETE FROM events WHERE id = ?').run(e.id); // delete first so a crash can't fire it twice
+      // Delete first so a crash can't fire it twice. No row means it was cancelled, or a slow earlier check already sent it.
+      if (!db.prepare('DELETE FROM events WHERE id = ?').run(e.id).changes) continue;
       const channel = await client.channels.fetch(e.channel).catch(() => null);
       const late = Date.now() - e.due > 60_000 ? `\n(Went off late, the bot was offline at <t:${Math.floor(e.due / 1000)}:f>.)` : '';
       const roles = e.ping?.startsWith('<@&') ? [e.ping.slice(3, -1)] : [];
@@ -153,7 +156,7 @@ export function setup(client) {
       await channel?.send({
         content: `⏰ <@${e.user}> ${e.ping && e.ping !== `<@${e.user}>` ? e.ping : ''}`.trim(),
         embeds: [new EmbedBuilder().setColor(0xfee75c).setTitle(e.title).setDescription((e.description ?? 'Time\'s up!') + late)],
-        allowedMentions: { users, roles },
+        allowedMentions: { users: [...new Set(users)], roles } /* Discord refuses repeats */,
       }).catch(console.error);
     }
   }, 5000);

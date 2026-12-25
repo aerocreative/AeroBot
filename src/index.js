@@ -39,8 +39,8 @@ client.on(Events.InteractionCreate, async i => {
     await handlers[i.commandName](i);
   } catch (e) {
     console.error(`/${i.commandName}:`, e);
-    const msg = `Something went wrong: ${e.message}`;
-    await (i.replied || i.deferred ? i.followUp(hidden(msg)) : i.reply(hidden(msg))).catch(() => {});
+    const msg = hidden(`Something went wrong: ${e.message}`);
+    await (i.replied ? i.followUp(msg) : i.deferred ? i.editReply({ content: msg.content }) : i.reply(msg)).catch(() => {});
   }
 });
 
@@ -51,4 +51,14 @@ client.on(Events.MessageCreate, async m => {
 });
 
 for (const m of modules) m.setup?.(client);
-client.login(process.env.DISCORD_TOKEN);
+
+const HELP = [
+  [/disallowed intents/i, 'Discord refused the connection. In the developer portal, open the Bot tab and turn on Server Members Intent and Message Content Intent.'],
+  [/invalid token|authentication failed/i, 'Discord refused the token. In the developer portal, open the Bot tab, click Reset Token and paste the new one into .env.'],
+];
+const quit = e => {
+  console.error(HELP.find(([pattern]) => pattern.test(e?.message))?.[1] ?? e);
+  process.exit(1);
+};
+process.on('uncaughtException', quit); // discord.js reports refused connections here, not through login()
+client.login(process.env.DISCORD_TOKEN).catch(quit);

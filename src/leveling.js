@@ -1,8 +1,9 @@
 // XP for chatting, levels, role rewards, multipliers, rank and leaderboard.
 import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits as P, ChannelType } from 'discord.js';
-import { db, getSetting, setSetting, fill, hidden, roleProblem } from './core.js';
+import { db, getSetting, setSetting, fill, hidden, removed, roleProblem, usable } from './core.js';
 
 const COOLDOWN_MS = 60_000;
+const MAX_XP = 1e9; // about level 840; keeps totals far from numbers SQLite can't hand back
 const DEFAULT_LEVELUP = 'GG {user}, you just reached **level {level}**!';
 
 // XP needed to go from level l to l+1.
@@ -17,8 +18,9 @@ export function levelInfo(xp) {
 export const bar = (n, d, width = 20) => '█'.repeat(Math.round((n / d) * width)).padEnd(width, '░');
 
 const getXp = (guild, user) => db.prepare('SELECT xp, last FROM xp WHERE guild = ? AND user = ?').get(guild, user) ?? { xp: 0, last: 0 };
+const clamp = xp => Math.min(MAX_XP, Math.max(0, xp));
 const putXp = (guild, user, xp, last) =>
-  db.prepare('INSERT INTO xp VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET xp = excluded.xp, last = excluded.last').run(guild, user, Math.max(0, xp), last);
+  db.prepare('INSERT INTO xp VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET xp = excluded.xp, last = excluded.last').run(guild, user, clamp(xp), last);
 
 function multiplier(message) {
   let m = 1;
@@ -34,8 +36,8 @@ function multiplier(message) {
 
 async function syncRewards(member, level) {
   const rewards = db.prepare('SELECT level, role FROM level_roles WHERE guild = ?').all(member.guild.id);
-  const add = rewards.filter(r => r.level <= level && !member.roles.cache.has(r.role)).map(r => r.role);
-  const remove = rewards.filter(r => r.level > level && member.roles.cache.has(r.role)).map(r => r.role);
+  const add = usable(member.guild, rewards.filter(r => r.level <= level && !member.roles.cache.has(r.role)).map(r => r.role));
+  const remove = usable(member.guild, rewards.filter(r => r.level > level && member.roles.cache.has(r.role)).map(r => r.role));
   if (add.length) await member.roles.add(add, 'Level reward').catch(console.error);
   if (remove.length) await member.roles.remove(remove, 'Level reward').catch(console.error);
 }
@@ -119,11 +121,11 @@ export const handlers = {
     const user = i.options.getUser('user');
     const amount = i.options.getInteger('amount') ?? 0;
     const old = getXp(i.guildId, user.id);
-    const next = { add: old.xp + amount, remove: old.xp - amount, set: amount, reset: 0 }[i.options.getSubcommand()];
+    const next = clamp({ add: old.xp + amount, remove: old.xp - amount, set: amount, reset: 0 }[i.options.getSubcommand()]);
     putXp(i.guildId, user.id, next, old.last);
+    await i.reply(hidden(`${user} now has ${next} XP (level ${levelInfo(next).level}).`));
     const member = await i.guild.members.fetch(user.id).catch(() => null);
-    await changed(member, old.xp, Math.max(0, next), null);
-    await i.reply(hidden(`${user} now has ${Math.max(0, next)} XP (level ${levelInfo(Math.max(0, next)).level}).`));
+    await changed(member, old.xp, next, null);
   },
 
   async levels(i) {
@@ -137,8 +139,7 @@ export const handlers = {
         return i.reply(hidden(`${role} will be given at level ${i.options.getInteger('level')}. Members get it on their next level-up.`));
       }
       case 'reward-remove':
-        db.prepare('DELETE FROM level_roles WHERE guild = ? AND role = ?').run(g, i.options.getRole('role').id);
-        return i.reply(hidden('Removed.'));
+        return i.reply(removed(db.prepare('DELETE FROM level_roles WHERE guild = ? AND role = ?').run(g, i.options.getRole('role').id)));
       case 'rewards': {
         const rows = db.prepare('SELECT level, role FROM level_roles WHERE guild = ? ORDER BY level').all(g);
         return i.reply(hidden(rows.map(r => `Level ${r.level}: <@&${r.role}>`).join('\n') || 'No role rewards yet.'));
@@ -160,7 +161,7 @@ export const handlers = {
       case 'announce': {
         const channel = i.options.getChannel('channel'), message = i.options.getString('message');
         if (i.options.getBoolean('off')) setSetting(g, 'levelup_channel', 'off');
-        else setSetting(g, 'levelup_channel', channel?.id);
+        else if (channel || !message) setSetting(g, 'levelup_channel', channel?.id); // a new message alone keeps the channel
         if (message) setSetting(g, 'levelup_message', message);
         return i.reply(hidden('Level-up announcements updated.'));
       }

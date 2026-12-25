@@ -1,22 +1,35 @@
 // Social notifications: posts new YouTube uploads, subreddit posts, Bluesky posts, blogs, anything with an RSS/Atom feed.
 import { SlashCommandBuilder, PermissionFlagsBits as P, ChannelType, MessageFlags } from 'discord.js';
-import { db, fill, hidden } from './core.js';
+import { db, fill, hidden, removed, cut } from './core.js';
 
 const POLL_MS = 10 * 60_000;
+const MAX_POSTS = 5; // per feed per check, so a burst can't flood the channel
 const DEFAULT_MSG = 'New post: **{title}**\n{link}';
 
-const decode = s => s.replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, '$1')
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, '\'').replace(/&amp;/g, '&').trim();
+const decode = s => s.trim().replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, '$1')
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, '\'').replace(/&#(x?)([\da-f]+);/gi, (m, hex, n) => { try { return String.fromCodePoint(parseInt(n, hex ? 16 : 10)); } catch { return m; } })
+  .replace(/&amp;/g, '&').trim();
 
-// Newest item of an RSS or Atom feed. shortcut: regex, not a real XML parser; fine for well-formed feeds.
-export function latest(xml) {
-  const item = xml.match(/<(entry|item)[\s>][\s\S]*?<\/\1>/)?.[0];
-  if (!item) return null;
+// Up to 50 newest items of an RSS or Atom feed, newest first. shortcut: regex, not a real XML parser; fine for well-formed feeds.
+export const items = xml => [...xml.matchAll(/<(entry|item)[\s>][\s\S]*?<\/\1>/g)].slice(0, 50).map(m => parseItem(m[0]));
+
+function parseItem(item) {
   const title = decode(item.match(/<title[^>]*>([\s\S]*?)<\/title>/)?.[1] ?? '(untitled)');
-  const link = decode(item.match(/<link[^>]*href="([^"]+)"/)?.[1] ?? item.match(/<link>([\s\S]*?)<\/link>/)?.[1] ?? '');
+  const links = [...item.matchAll(/<link\b[^>]*>/g)].map(m => m[0]).filter(l => /href=/.test(l));
+  const best = links.find(l => /rel=["']alternate["']/.test(l)) ?? links.find(l => !/rel=/.test(l)) ?? links[0];
+  const link = decode(best?.match(/href=(["'])(.*?)\1/)?.[2] ?? item.match(/<link>([\s\S]*?)<\/link>/)?.[1] ?? '');
   const id = decode(item.match(/<(id|guid)[^>]*>([\s\S]*?)<\/\1>/)?.[2] ?? link);
   return { id, title, link };
 }
+
+// `last` is a JSON list of post IDs already seen. Older databases hold only the newest ID.
+export function unseen(list, last) {
+  if (last.startsWith('[')) { const seen = new Set(JSON.parse(last)); return list.filter(x => !seen.has(x.id)); }
+  if (!last) return list;
+  return list.slice(0, Math.max(0, list.findIndex(x => x.id === last)));
+}
+export const remember = (list, last) =>
+  JSON.stringify([...new Set([...list.map(x => x.id), ...(last.startsWith('[') ? JSON.parse(last) : [])])].slice(0, 200));
 
 // Accepts a YouTube channel ID/URL, r/subreddit, or a plain https feed URL.
 export function feedUrl(input) {
@@ -28,10 +41,10 @@ export function feedUrl(input) {
   try { return new URL(s).protocol === 'https:' ? s : null; } catch { return null; }
 }
 
-async function fetchLatest(url) {
+async function fetchItems(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(15_000), headers: { 'user-agent': 'discord-server-bot/1.0' } });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return latest((await res.text()).slice(0, 2_000_000));
+  return items((await res.text()).slice(0, 2_000_000));
 }
 
 export const commands = [
@@ -52,31 +65,33 @@ export const handlers = {
       return i.reply(hidden(rows.map(r => `\`${r.id}\` ${r.url} → <#${r.channel}>`).join('\n') || 'No feeds.'));
     }
     if (sub === 'remove') {
-      db.prepare('DELETE FROM feeds WHERE id = ? AND guild = ?').run(i.options.getInteger('id'), i.guildId);
-      return i.reply(hidden('Removed.'));
+      return i.reply(removed(db.prepare('DELETE FROM feeds WHERE id = ? AND guild = ?').run(i.options.getInteger('id'), i.guildId)));
     }
     const url = feedUrl(i.options.getString('source'));
     if (!url) return i.reply(hidden('Give me a YouTube channel ID (starts with UC), r/name, or an https:// feed link.'));
     await i.deferReply({ flags: MessageFlags.Ephemeral });
-    let item;
-    try { item = await fetchLatest(url); } catch (e) { return i.editReply(`Couldn't read that feed (${e.message}).`); }
+    let list;
+    try { list = await fetchItems(url); } catch (e) { return i.editReply(`Couldn't read that feed (${e.message}).`); }
     db.prepare('INSERT INTO feeds (guild, channel, url, last, message) VALUES (?, ?, ?, ?, ?)')
-      .run(i.guildId, i.options.getChannel('channel').id, url, item?.id ?? '', i.options.getString('message') ?? DEFAULT_MSG);
-    return i.editReply(`Following. Latest right now: ${item ? item.title : 'nothing yet'}. New posts will show up within 10 minutes.`);
+      .run(i.guildId, i.options.getChannel('channel').id, url, remember(list, ''), i.options.getString('message') ?? DEFAULT_MSG);
+    return i.editReply(`Following. Latest right now: ${list.length ? cut(list[0].title, 300) : 'nothing yet'}. New posts will show up within 10 minutes.`);
   },
 };
 
 export function setup(client) {
   setInterval(async () => {
+    if (!client.isReady()) return; // offline: pick the posts up next time
     for (const f of db.prepare('SELECT * FROM feeds').all()) {
       try {
-        const item = await fetchLatest(f.url);
-        if (!item || item.id === f.last) continue;
-        db.prepare('UPDATE feeds SET last = ? WHERE id = ?').run(item.id, f.id);
+        const list = await fetchItems(f.url);
+        if (!list.length) continue;
+        const fresh = unseen(list, f.last).slice(0, MAX_POSTS).reverse(); // oldest first
+        db.prepare('UPDATE feeds SET last = ? WHERE id = ?').run(remember(list, f.last), f.id);
+        if (!fresh.length) continue;
         const channel = await client.channels.fetch(f.channel).catch(() => null);
         // Role pings only if the admin wrote one in the template; feed text itself can't ping.
-        const roles = [...f.message.matchAll(/<@&(\d+)>/g)].map(m => m[1]);
-        await channel?.send({ content: fill(f.message, { title: item.title, link: item.link }), allowedMentions: { roles } });
+        const roles = [...new Set([...f.message.matchAll(/<@&(\d+)>/g)].map(m => m[1]))];
+        for (const { title, link } of fresh) await channel?.send({ content: cut(fill(f.message, { title: cut(title, 300), link }), 2000), allowedMentions: { roles } });
       } catch (e) { console.error(`feed ${f.id}:`, e.message); }
     }
   }, POLL_MS);

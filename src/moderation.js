@@ -1,6 +1,6 @@
 // Ban, kick, timeout, warn, purge. Every action is logged to the log channel.
 import { SlashCommandBuilder, PermissionFlagsBits as P, MessageFlags } from 'discord.js';
-import { db, hidden, log } from './core.js';
+import { db, hidden, log, byCommand } from './core.js';
 
 const user = o => o.setName('user').setDescription('Member').setRequired(true);
 const reason = o => o.setName('reason').setDescription('Reason').setMaxLength(400);
@@ -37,6 +37,12 @@ function blocked(i, member, can) {
   return null;
 }
 
+// Runs a ban or unban and marks it, so the event Discord sends back isn't logged a second time.
+async function marked(key, action) {
+  byCommand.add(key);
+  try { await action(); } catch (e) { byCommand.delete(key); throw e; }
+}
+
 const tell = (u, text) => u.send(text).catch(() => {}); // DMs closed is fine
 
 export const handlers = {
@@ -44,15 +50,16 @@ export const handlers = {
     const u = i.options.getUser('user'), why = i.options.getString('reason') ?? 'No reason given';
     const problem = blocked(i, i.options.getMember('user'), 'bannable');
     if (problem) return i.reply(hidden(problem));
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
     await tell(u, `You were banned from **${i.guild.name}**. Reason: ${why}`);
-    await i.guild.members.ban(u, { reason: `${i.user.username}: ${why}`, deleteMessageSeconds: (i.options.getInteger('delete_days') ?? 0) * 86400 });
+    await marked(`ban ${i.guildId} ${u.id}`, () => i.guild.members.ban(u, { reason: `${i.user.username}: ${why}`, deleteMessageSeconds: (i.options.getInteger('delete_days') ?? 0) * 86400 }));
     await log(i.guild, 'Member banned', `${u} (${u.username}) by ${i.user}\nReason: ${why}`, 0xed4245);
-    return i.reply(hidden(`Banned ${u.username}.`));
+    return i.editReply(`Banned ${u.username}.`);
   },
   async unban(i) {
     const id = i.options.getString('user_id').trim(), why = i.options.getString('reason') ?? 'No reason given';
     if (!/^\d{17,20}$/.test(id)) return i.reply(hidden('That isn\'t a user ID.'));
-    await i.guild.members.unban(id, `${i.user.username}: ${why}`);
+    await marked(`unban ${i.guildId} ${id}`, () => i.guild.members.unban(id, `${i.user.username}: ${why}`));
     await log(i.guild, 'Member unbanned', `<@${id}> by ${i.user}\nReason: ${why}`, 0x57f287);
     return i.reply(hidden('Unbanned.'));
   },
@@ -61,10 +68,11 @@ export const handlers = {
     if (!m) return i.reply(hidden('They aren\'t in the server.'));
     const problem = blocked(i, m, 'kickable');
     if (problem) return i.reply(hidden(problem));
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
     await tell(m.user, `You were kicked from **${i.guild.name}**. Reason: ${why}`);
     await m.kick(`${i.user.username}: ${why}`);
     await log(i.guild, 'Member kicked', `${m.user} (${m.user.username}) by ${i.user}\nReason: ${why}`, 0xe67e22);
-    return i.reply(hidden(`Kicked ${m.user.username}.`));
+    return i.editReply(`Kicked ${m.user.username}.`);
   },
   async timeout(i) {
     const m = i.options.getMember('user'), mins = i.options.getInteger('minutes'), why = i.options.getString('reason') ?? 'No reason given';
@@ -79,11 +87,12 @@ export const handlers = {
     const u = i.options.getUser('user'), why = i.options.getString('reason');
     const problem = blocked(i, i.options.getMember('user'), 'manageable');
     if (problem) return i.reply(hidden(problem));
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
     db.prepare('INSERT INTO warnings (guild, user, mod, reason, at) VALUES (?, ?, ?, ?, ?)').run(i.guildId, u.id, i.user.id, why, Date.now());
     const n = db.prepare('SELECT COUNT(*) AS n FROM warnings WHERE guild = ? AND user = ?').get(i.guildId, u.id).n;
     await tell(u, `You were warned in **${i.guild.name}**. Reason: ${why}`);
     await log(i.guild, 'Member warned', `${u} by ${i.user} (warning #${n})\nReason: ${why}`, 0xfee75c);
-    return i.reply(hidden(`Warned ${u.username}. They have ${n} warning(s).`));
+    return i.editReply(`Warned ${u.username}. They have ${n} warning(s).`);
   },
   async warnings(i) {
     const u = i.options.getUser('user');

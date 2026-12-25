@@ -1,13 +1,13 @@
 // Welcome/leave messages, roles on join, reaction roles.
 import { SlashCommandBuilder, PermissionFlagsBits as P, ChannelType, Events } from 'discord.js';
-import { db, getSetting, setSetting, fill, hidden, roleProblem } from './core.js';
+import { db, getSetting, setSetting, fill, hidden, removed, roleProblem, usable } from './core.js';
 
 const vars = m => ({ user: `<@${m.id}>`, username: m.user.username, server: m.guild.name, count: m.guild.memberCount });
 
 // "<:name:123>" -> "123", "👍" -> "👍"
 export const emojiKey = text => text.trim().match(/^<a?:\w+:(\d+)>$/)?.[1] ?? text.trim();
 
-const greet = (kind, def) => s => s.setName(kind).setDescription(`Set the ${kind} message (no channel = off)`)
+const greet = (kind, def) => s => s.setName(kind).setDescription(`Set the ${kind} message (no channel and no message = off)`)
   .addChannelOption(o => o.setName('channel').setDescription('Where to post').addChannelTypes(ChannelType.GuildText))
   .addStringOption(o => o.setName('message').setDescription(`Placeholders: {user} {username} {server} {count}. Default: ${def}`).setMaxLength(1500));
 
@@ -33,9 +33,10 @@ export const commands = [
 export const handlers = {
   async welcome(i) {
     const kind = i.options.getSubcommand(), ch = i.options.getChannel('channel'), msg = i.options.getString('message');
-    setSetting(i.guildId, `${kind}_channel`, ch?.id);
+    if (ch || !msg) setSetting(i.guildId, `${kind}_channel`, ch?.id); // a new message alone keeps the channel
     if (msg) setSetting(i.guildId, `${kind}_message`, msg);
-    return i.reply(hidden(ch ? `${kind === 'join' ? 'Welcome' : 'Goodbye'} messages go to ${ch}.` : `${kind} messages off.`));
+    const now = getSetting(i.guildId, `${kind}_channel`), name = kind === 'join' ? 'Welcome' : 'Goodbye';
+    return i.reply(hidden(now ? `${name} messages go to <#${now}>.` : `${name} messages are off.${msg ? ' Your message is saved. Pick a channel to turn them on.' : ''}`));
   },
 
   async joinrole(i) {
@@ -45,8 +46,7 @@ export const handlers = {
       return i.reply(hidden(rows.map(r => `<@&${r.role}>`).join('\n') || 'No join roles.'));
     }
     if (sub === 'remove') {
-      db.prepare('DELETE FROM join_roles WHERE guild = ? AND role = ?').run(i.guildId, role.id);
-      return i.reply(hidden('Removed.'));
+      return i.reply(removed(db.prepare('DELETE FROM join_roles WHERE guild = ? AND role = ?').run(i.guildId, role.id)));
     }
     const problem = roleProblem(i, role);
     if (problem) return i.reply(hidden(problem));
@@ -64,8 +64,7 @@ export const handlers = {
     if (!link || link[1] !== i.guildId) return i.reply(hidden('Paste a message link from this server.'));
     const emoji = emojiKey(i.options.getString('emoji'));
     if (sub === 'remove') {
-      db.prepare('DELETE FROM reaction_roles WHERE message = ? AND emoji = ?').run(link[3], emoji);
-      return i.reply(hidden('Removed.'));
+      return i.reply(removed(db.prepare('DELETE FROM reaction_roles WHERE guild = ? AND message = ? AND emoji = ?').run(i.guildId, link[3], emoji)));
     }
     const role = i.options.getRole('role');
     const problem = roleProblem(i, role);
@@ -89,9 +88,11 @@ async function reaction(r, user, add) {
   await member?.roles[add ? 'add' : 'remove'](row.role, 'Reaction role').catch(console.error);
 }
 
+const joinRoles = guild => usable(guild, db.prepare('SELECT role FROM join_roles WHERE guild = ?').all(guild.id).map(r => r.role));
+
 export function setup(client) {
   client.on(Events.GuildMemberAdd, async m => {
-    const roles = db.prepare('SELECT role FROM join_roles WHERE guild = ?').all(m.guild.id).map(r => r.role);
+    const roles = joinRoles(m.guild);
     if (roles.length && !m.pending) await m.roles.add(roles, 'Join role').catch(console.error);
     const ch = getSetting(m.guild.id, 'join_channel');
     if (ch) (await m.guild.channels.fetch(ch).catch(() => null))?.send({ content: fill(getSetting(m.guild.id, 'join_message', 'Welcome {user}!'), vars(m)), allowedMentions: { users: [m.id] } }).catch(console.error);
@@ -99,7 +100,7 @@ export function setup(client) {
   // Servers with membership screening: give join roles once the member accepts the rules.
   client.on(Events.GuildMemberUpdate, async (before, after) => {
     if (!before.pending || after.pending) return;
-    const roles = db.prepare('SELECT role FROM join_roles WHERE guild = ?').all(after.guild.id).map(r => r.role);
+    const roles = joinRoles(after.guild);
     if (roles.length) await after.roles.add(roles, 'Join role').catch(console.error);
   });
   client.on(Events.GuildMemberRemove, async m => {
